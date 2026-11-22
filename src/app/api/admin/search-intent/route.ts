@@ -31,6 +31,18 @@ export async function POST(req: Request) {
   if (!intent) return NextResponse.json({ error: "Hedef arama tanımı yok" }, { status: 400 });
 
   if (body.action === "apply-meta") {
+    const intents = getSearchIntents(settings);
+    const owner = intents
+      .filter((item) => item.landingPath === intent.landingPath)
+      .sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100))[0];
+    if (owner && owner.id !== intent.id) {
+      return NextResponse.json(
+        {
+          error: `Bu adres “${owner.query}” sorgusuna ait. “${intent.query}” başlığı oraya yazılmaz.`,
+        },
+        { status: 400 },
+      );
+    }
     const staticPages = { ...(settings.seo?.staticPages ?? {}) };
     // Landing path her zaman yazılır (collection slug landings dahil)
     staticPages[intent.landingPath] = {

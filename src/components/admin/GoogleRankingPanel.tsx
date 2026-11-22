@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { btnPrimary, btnSecondary } from "@/components/admin/AdminForm";
 import { GscPanel } from "@/components/admin/GscPanel";
 import type { GscClientState } from "@/lib/admin/gsc/settings";
+import { buildRankingRecommendations } from "@/lib/admin/google-ranking/recommendations";
 import type { GoogleRankingSnapshot, PrimaryKeywordRow } from "@/lib/admin/google-ranking/scan";
 
 function scoreTone(score: number) {
@@ -79,18 +80,18 @@ export function GoogleRankingPanel({ gscInitial }: { gscInitial: GscClientState 
     }
   }
 
-  async function applyMeta(intentId: string) {
+  async function runIntent(intentId: string, action: "apply-meta" | "notify") {
     setIntentBusy(intentId);
     setMsg(null);
     try {
       const res = await fetch("/api/admin/search-intent", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ intentId, action: "apply-meta" }),
+        body: JSON.stringify({ intentId, action: action === "notify" ? "run-indexing" : "apply-meta" }),
       });
       const j = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok) throw new Error(j.error ?? "Meta uygulanamadı");
-      setMsg("Landing meta uygulandı ve arama motorlarına bildirildi.");
+      if (!res.ok || j.ok === false) throw new Error(j.error ?? "Uygulanamadı");
+      setMsg(action === "notify" ? "Adres arama motorlarına bildirildi." : "Başlık uygulandı ve adres bildirildi.");
       void load();
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "Hata");
@@ -104,6 +105,30 @@ export function GoogleRankingPanel({ gscInitial }: { gscInitial: GscClientState 
   }
 
   const primary = snapshot?.primary ?? [];
+  const recommendations = buildRankingRecommendations(primary);
+  const actionable = recommendations.filter((item) => item.action);
+
+  async function applyRecommended() {
+    setBusy(true);
+    setMsg(null);
+    const errors: string[] = [];
+    for (const item of actionable) {
+      if (!item.action) continue;
+      const res = await fetch("/api/admin/search-intent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          intentId: item.intentId,
+          action: item.action === "notify" ? "run-indexing" : "apply-meta",
+        }),
+      });
+      const j = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || j.ok === false) errors.push(j.error ?? item.title);
+    }
+    setBusy(false);
+    setMsg(errors.length ? errors.join(" ") : "Önerilen işlemler uygulandı.");
+    void load();
+  }
 
   return (
     <div className="space-y-8">
@@ -112,9 +137,8 @@ export function GoogleRankingPanel({ gscInitial }: { gscInitial: GscClientState 
           <div>
             <h2 className="text-base font-semibold text-emerald-950">Öncelikli 3 Google araması</h2>
             <p className="mt-1 text-sm text-emerald-900/80">
-              Hedef: <strong>Köpek Ödül Maması</strong>, <strong>Ödül maması</strong>,{" "}
-              <strong>Doğal Köpek Ödül Maması</strong> — her biri için ayrı landing, title/description, FAQ
-              schema ve iç linkler hazır. Google sırası Search Console senkronundan gelir.
+              Sıra, Search Console’daki gerçek sorgudan gelir. Yakın varyasyon, o sorgunun kendi sırası
+              değildir. Ortak adrese ikinci bir başlık yazılmaz.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -151,6 +175,27 @@ export function GoogleRankingPanel({ gscInitial }: { gscInitial: GscClientState 
         )}
       </section>
 
+      {recommendations.length ? (
+        <section className="rounded-xl border bg-white p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-semibold">Bu sayılar için yapılacaklar</h2>
+            {actionable.length ? (
+              <button type="button" className={btnPrimary} disabled={busy} onClick={() => void applyRecommended()}>
+                {busy ? "Uygulanıyor…" : "Önerilenleri uygula"}
+              </button>
+            ) : null}
+          </div>
+          <ul className="space-y-3">
+            {recommendations.map((item) => (
+              <li key={item.id} className="rounded-lg border border-zinc-200 px-3 py-2">
+                <p className="text-sm font-medium text-zinc-900">{item.title}</p>
+                <p className="mt-1 text-sm text-zinc-600">{item.detail}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
       <div className="grid gap-4 lg:grid-cols-3">
         {primary.map((row) => (
           <article
@@ -169,7 +214,9 @@ export function GoogleRankingPanel({ gscInitial }: { gscInitial: GscClientState 
             </div>
 
             <div className="rounded-lg bg-zinc-50 px-3 py-2">
-              <p className="text-xs text-zinc-500">Google ortalama sıra (GSC)</p>
+              <p className="text-xs text-zinc-500">
+                {row.gsc.matchKind === "contains" ? "En yakın sorgunun sırası" : "Google ortalama sıra (GSC)"}
+              </p>
               <p className={`text-xl font-bold tabular-nums ${positionTone(row)}`}>{positionLabel(row)}</p>
               <p className="mt-1 text-xs text-zinc-600">
                 {row.gsc.impressions.toLocaleString("tr-TR")} gösterim ·{" "}
@@ -209,14 +256,26 @@ export function GoogleRankingPanel({ gscInitial }: { gscInitial: GscClientState 
             ) : null}
 
             <div className="mt-auto flex flex-wrap gap-2 pt-2">
-              <button
-                type="button"
-                className={btnSecondary}
-                disabled={intentBusy === row.intent.id}
-                onClick={() => void applyMeta(row.intent.id)}
-              >
-                {intentBusy === row.intent.id ? "Uygulanıyor…" : "Meta uygula + bildir"}
-              </button>
+              {recommendations.find((item) => item.intentId === row.intent.id)?.action === "apply-meta" ? (
+                <button
+                  type="button"
+                  className={btnSecondary}
+                  disabled={intentBusy === row.intent.id}
+                  onClick={() => void runIntent(row.intent.id, "apply-meta")}
+                >
+                  {intentBusy === row.intent.id ? "Uygulanıyor…" : "Başlığı uygula"}
+                </button>
+              ) : null}
+              {recommendations.find((item) => item.intentId === row.intent.id)?.action === "notify" ? (
+                <button
+                  type="button"
+                  className={btnSecondary}
+                  disabled={intentBusy === row.intent.id}
+                  onClick={() => void runIntent(row.intent.id, "notify")}
+                >
+                  {intentBusy === row.intent.id ? "Bildiriliyor…" : "Adresi bildir"}
+                </button>
+              ) : null}
               <Link href="/admin/settings/search-intent" className="text-xs underline text-zinc-600 self-center">
                 Tüm hedefler
               </Link>
@@ -263,27 +322,12 @@ export function GoogleRankingPanel({ gscInitial }: { gscInitial: GscClientState 
       <GscPanel initial={gscInitial} />
 
       <section className="rounded-xl border border-zinc-200 bg-zinc-50 p-5 text-sm text-zinc-700 space-y-2">
-        <p className="font-medium text-zinc-900">Nasıl üst sıralara çıkılır?</p>
-        <ol className="list-decimal pl-5 space-y-1">
-          <li>Her hedef için «Meta uygula + bildir» ile title/description ve IndexNow çalıştırın.</li>
-          <li>
-            <Link href="/admin/settings/seo-dashboard" className="underline">
-              SEO Komuta Merkezi
-            </Link>
-            ’nden ürün meta ve görselleri güçlendirin.
-          </li>
-          <li>
-            <Link href="/admin/blog/automation" className="underline">
-              Blog otomasyonu
-            </Link>{" "}
-            ile hedef kelimelerde rehber içerik üretin.
-          </li>
-          <li>
-            Search Console’da sitemap’in (
-            <code className="rounded bg-white px-1">/sitemap.xml</code>) gönderildiğinden emin olun.
-          </li>
-          <li>Haftalık GSC senkron ile sıra değişimini buradan takip edin.</li>
-        </ol>
+        <p className="font-medium text-zinc-900">Sıra ne zaman değişir?</p>
+        <p>
+          Sayfa skoru 100 ise başlığı tekrar yazmak ortalama sırayı değiştirmez. Google az gösterim verdiğinde
+          yapılacak iş, doğru adresi bildirmek ve o sorguyu ikinci bir sayfaya yazmamaktır. Yeni ortalama,
+          sonraki Search Console senkronunda buraya düşer.
+        </p>
       </section>
     </div>
   );
