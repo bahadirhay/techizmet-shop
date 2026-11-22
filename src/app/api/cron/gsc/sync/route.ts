@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
 import { recordCronRun } from "@/lib/cron-health";
 import { verifyCronRequest } from "@/lib/cron-auth";
+import { auditIndexableUrls } from "@/lib/admin/gsc/inspect";
 import { syncGscQueries } from "@/lib/admin/gsc/sync";
 import { getDefaultSite } from "@/lib/site";
+
+export const maxDuration = 60;
 
 /** GSC arama sorguları — GET /api/cron/gsc/sync?secret=CRON_SECRET&days=7 */
 export async function GET(req: Request) {
@@ -18,6 +21,9 @@ export async function GET(req: Request) {
   const started = Date.now();
   try {
     const result = await syncGscQueries(site.id, { days });
+    if (result.ok && !result.skipped) {
+      await auditIndexableUrls(site.id);
+    }
     await recordCronRun(site.id, "gscSync", {
       ok: result.ok,
       durationMs: Date.now() - started,

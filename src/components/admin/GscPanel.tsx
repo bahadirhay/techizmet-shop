@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { AdminField, btnPrimary, btnSecondary, inputClass } from "@/components/admin/AdminForm";
+import type { GscIndexAudit } from "@/lib/admin/gsc/inspect";
 import type { GscClientState } from "@/lib/admin/gsc/settings";
 
 type GscQueryRow = {
@@ -27,6 +28,7 @@ export function GscPanel({ initial }: { initial: GscClientState }) {
   const [cache, setCache] = useState<GscCacheInfo | null>(null);
   const [queries, setQueries] = useState<GscQueryRow[]>([]);
   const [syncDays, setSyncDays] = useState(7);
+  const [audit, setAudit] = useState<GscIndexAudit | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -45,9 +47,17 @@ export function GscPanel({ initial }: { initial: GscClientState }) {
     }
   }, []);
 
+  const loadAudit = useCallback(async () => {
+    const res = await fetch("/api/admin/gsc/inspect");
+    if (!res.ok) return;
+    const j = (await res.json()) as { audit?: GscIndexAudit | null };
+    setAudit(j.audit ?? null);
+  }, []);
+
   useEffect(() => {
     void loadQueries();
-  }, [loadQueries]);
+    void loadAudit();
+  }, [loadQueries, loadAudit]);
 
   async function saveGsc() {
     setBusy(true);
@@ -64,6 +74,22 @@ export function GscPanel({ initial }: { initial: GscClientState }) {
       setMsg("GSC ayarları kaydedildi");
     } else {
       setMsg(j.error ?? "Kayıt başarısız");
+    }
+  }
+
+  async function inspectNow() {
+    setBusy(true);
+    setMsg(null);
+    const res = await fetch("/api/admin/gsc/inspect", { method: "POST" });
+    const j = (await res.json()) as { ok?: boolean; audit?: GscIndexAudit; error?: string };
+    setBusy(false);
+    if (j.audit) setAudit(j.audit);
+    if (res.ok && j.ok && j.audit) {
+      setMsg(
+        `${j.audit.indexed} sayfa dizinde. ${j.audit.notified} sayfa IndexNow ile bildirildi. ${j.audit.left} sayfa dışarıda bırakıldı.`,
+      );
+    } else {
+      setMsg(j.audit?.error ?? j.error ?? "Kontrol başarısız");
     }
   }
 
@@ -199,6 +225,42 @@ export function GscPanel({ initial }: { initial: GscClientState }) {
           {cache.error ? <span className="text-red-600"> · Hata: {cache.error}</span> : null}
         </p>
       ) : null}
+
+      <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-3 text-sm text-zinc-700">
+        <p>
+          Yönlendirme, 404 ve robots engeli olan adresler dizine gönderilmez. Dizinde kalması gereken
+          sayfalar site haritasındakilerdir. Google mağaza sayfaları için yeniden dizine ekleme API’si
+          vermez; henüz dizine girmemiş gerçek sayfalar IndexNow ile Bing ve Yandex’e bildirilir.
+        </p>
+        <button
+          type="button"
+          className={`${btnSecondary} mt-3`}
+          disabled={busy || !g.credentialsConfigured}
+          onClick={() => void inspectNow()}
+        >
+          Dizine girmesi gerekenleri kontrol et
+        </button>
+        {audit ? (
+          <p className="mt-2 text-xs text-zinc-500">
+            Son kontrol: {new Date(audit.lastRunAt).toLocaleString("tr-TR")} · {audit.inspected} sayfa ·{" "}
+            {audit.indexed} dizinde · {audit.notified} bildirildi · {audit.left} bilinçli olarak dışarıda
+            {audit.error ? <span className="text-red-600"> · {audit.error}</span> : null}
+          </p>
+        ) : null}
+        {audit && audit.rows.length > 0 ? (
+          <ul className="mt-2 max-h-48 space-y-1 overflow-auto text-xs">
+            {audit.rows.slice(0, 20).map((row) => (
+              <li key={row.url}>
+                <span className="font-medium">{row.action === "notify" ? "Bildirildi" : "Bırakıldı"}</span>
+                {" · "}
+                {row.url.replace(/^https?:\/\/[^/]+/, "") || "/"}
+                {" · "}
+                {row.reason}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
 
       {msg ? <p className="text-sm text-zinc-600">{msg}</p> : null}
 

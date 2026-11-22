@@ -112,6 +112,8 @@ export type SiteOpsSettings = {
   cron?: Partial<Record<import("@/lib/cron-health").CronJobId, CronRunRecord>>;
   /** GSC arama sorguları önbelleği (son senkron) */
   gsc?: import("@/lib/admin/gsc/sync").GscSyncCache;
+  /** Sitemap sayfalarının dizin durumu */
+  gscIndexAudit?: import("@/lib/admin/gsc/inspect").GscIndexAudit;
 };
 
 export type SiteSettings = {
@@ -284,6 +286,13 @@ export type SiteSettings = {
       string,
       { seoTitle?: string; seoDescription?: string; appliedAt?: string }
     >;
+    /**
+     * Her arama sorgusunun tek adresi. Kayıt yoksa Anatolian Paw varsayılanı kullanılır;
+     * diğer alan adları boş başlar. Admin SEO ayarından düzenlenir.
+     */
+    queryOwners?: import("@/lib/seo/query-ownership").SeoQueryOwner[];
+    /** Eski adres → sorgunun asıl sayfası. Yalnızca bu site için uygulanır. */
+    queryRedirects?: import("@/lib/seo/query-ownership").SeoQueryRedirect[];
     /**
      * SEO landing sayfa içerik üst yazımı (`/collections/{slug}`).
      * Kod varsayılanlarını ezer; admin Sayfalar → SEO Landing’den düzenlenir.
